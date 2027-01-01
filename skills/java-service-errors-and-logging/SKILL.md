@@ -1,6 +1,6 @@
 ---
 name: java-service-errors-and-logging
-description: Cross-cutting rules for this Java Spark service - exception and error handling, Logback JSON logging with MDC, wide event request logs, and async MDC propagation. Use when adding error handling or logging.
+description: Cross-cutting rules for this Java Javalin service - exception and error handling, Logback JSON logging with MDC, wide event request logs, and async MDC propagation. Use when adding error handling or logging.
 ---
 
 # Java Service Cross-Cutting Concerns
@@ -20,7 +20,7 @@ Two channels. Pick by layer.
 | Layer | Failure channel | Why |
 |---|---|---|
 | Service, client, repository, enricher, fetcher | `Result<T>` with `Error` list | Callers branch without try/catch |
-| Framework boundary (Spark filter, interceptor halt) | `ServiceException` or `Spark.halt(...)` | Spark needs a throw or a halt to stop the request |
+| Framework boundary (Javalin before filter, interceptor) | `ServiceException` | Javalin's exception mapping catches it and stops the request |
 | Everything unexpected | Caught at the boundary → generic 500 | Never leak stack traces to clients |
 
 ### Error contract
@@ -88,7 +88,7 @@ public class ServiceException extends Exception {
 
 Throw it only where a `Result` cannot be returned. Do not throw it from services.
 
-### ErrorHandler (Spark exception mapping)
+### ErrorHandler (Javalin exception mapping)
 
 ```java
 @RequiredArgsConstructor
@@ -97,24 +97,24 @@ public class ErrorHandler {
     private static final Logger logger = LoggerFactory.getLogger(ErrorHandler.class);
     private final HttpMetricsService httpMetricsService;
 
-    public void handleServiceException(ServiceException e, Request request, Response response) {
+    public void handleServiceException(ServiceException e, Context ctx) {
         logger.debug("Service error: {}", e.getMessage());
         if (!e.getErrors().isEmpty()) {
             ErrorMDC.addError(e.getErrors().getFirst());
         }
-        response.status(e.getErrors().isEmpty() ? 500 : 400);
-        response.type("application/json");
-        response.body(JsonUtil.serialize(GenericResponse.withErrors(e.getErrors())));
-        httpMetricsService.onResponse(request, response);
+        ctx.status(e.getErrors().isEmpty() ? 500 : 400)
+           .contentType("application/json")
+           .result(JsonUtil.serialize(GenericResponse.withErrors(e.getErrors())));
+        httpMetricsService.onResponse(ctx);
     }
 
-    public void handleGenericException(Exception e, Request request, Response response) {
+    public void handleGenericException(Exception e, Context ctx) {
         ErrorMDC.addExceptionMessage(e.getMessage());
-        response.status(500);
-        response.type("application/json");
-        response.body(JsonUtil.serialize(GenericResponse.withErrors(
-                List.of(genericError("Internal server error")))));
-        httpMetricsService.trackInternalServerError(request);
+        ctx.status(500)
+           .contentType("application/json")
+           .result(JsonUtil.serialize(GenericResponse.withErrors(
+                   List.of(genericError("Internal server error")))));
+        httpMetricsService.trackInternalServerError(ctx);
     }
 }
 ```
@@ -139,8 +139,8 @@ catch (FeignException e) {
     return Result.error(errors);
 }
 
-// interceptor: halt with the standard envelope
-Spark.halt(HttpStatus.SC_BAD_REQUEST, JsonUtil.serialize(GenericResponse.withErrors(errors)));
+// interceptor: throw to stop the request with the standard envelope
+throw new ServiceException(errors);
 ```
 
 Map error codes in one place per upstream (`ClientUtil`). Never map codes inline in services.
@@ -271,7 +271,7 @@ One structured line per request, emitted last. It carries the request, response,
 Implemented as `interceptors/WideEventFilter`. The class and wiring are in `java-service-bootstrap` section 6a. Do not add a second per-request summary logger.
 
 Rules:
-- Register the filter's `before` first and its `afterAfter` last, so the line includes everything the request set.
+- Register the filter's `before` first and its `after` last, so the line includes everything the request set.
 - Skip `/ping` and `HEAD`. Health checks run every few seconds.
 - Never log request or response bodies. They carry PII and secrets.
 - Message is always `"request completed"`. Outcome is the level: `ERROR` for status `>= 500`, `INFO` otherwise. Use MDC for everything else. This keeps log search simple.
@@ -281,7 +281,7 @@ Rules:
 
 - Every request has a `correlation_id`. Read it from the `Correlation-ID` header, then `debug-id`. If both are missing, generate a UUID. The wide event filter does this.
 - Return it in the `Correlation-ID` response header so clients can quote it.
-- MDC is cleared by the wide event filter in `afterAfter`. Threads are pooled. Leftover values leak into the next request.
+- MDC is cleared by the wide event filter in `after`. Threads are pooled. Leftover values leak into the next request.
 
 ### Async work keeps MDC
 

@@ -1,6 +1,6 @@
 ---
 name: java-service-tests
-description: Test rules for this Java Spark service - JUnit 5, Mockito, WireMock, and mock-server integration tests, plus layout, naming, and coverage gate. Use when writing or reviewing tests.
+description: Test rules for this Java Javalin service - JUnit 5, Mockito, WireMock, and mock-server integration tests, plus layout, naming, and coverage gate. Use when writing or reviewing tests.
 ---
 
 # Java Service Tests
@@ -40,7 +40,7 @@ class ItemControllerTest {
 
     @Mock private ItemService itemService;
     @Mock private ItemValidator itemValidator;
-    @Mock private Request sparkRequest;
+    @Mock private Context ctx;
 
     private ItemController controller;
 
@@ -52,11 +52,11 @@ class ItemControllerTest {
     @Test
     void create_shouldReturnSuccess_whenValidRequestAndServiceSucceeds() {
         String body = "{\"item_id\":\"abc\"}";
-        when(sparkRequest.body()).thenReturn(body);
+        when(ctx.body()).thenReturn(body);
         when(itemValidator.validate(body)).thenReturn(ValidationResult.success());
         when(itemService.create(any())).thenReturn(Result.success(TestData.createItemResponse()));
 
-        Result<ItemResponse> result = controller.create(sparkRequest);
+        Result<ItemResponse> result = controller.create(ctx);
 
         assertFalse(result.hasErrors());
         verify(itemService).create(any(ItemRequest.class));
@@ -65,11 +65,11 @@ class ItemControllerTest {
     @Test
     void create_shouldReturnError_whenValidationFails() {
         String body = "{bad";
-        when(sparkRequest.body()).thenReturn(body);
+        when(ctx.body()).thenReturn(body);
         when(itemValidator.validate(body)).thenReturn(new ValidationResult(
                 new ValidationError(List.of(TestData.malformedError()), "bad json")));
 
-        Result<ItemResponse> result = controller.create(sparkRequest);
+        Result<ItemResponse> result = controller.create(ctx);
 
         assertTrue(result.hasErrors());
         verifyNoInteractions(itemService);
@@ -144,7 +144,7 @@ Rules:
 
 ### Integration tests (mock server)
 
-Place them in `src/test/java/.../integration/`, named `<Feature>ApiIntegrationTest`. They run the real HTTP stack (real `Server`, Spark routes, filters, controllers, services, validators) against a mock server. Repositories and the cache are Mockito mocks. No Docker, no database, no Redis.
+Place them in `src/test/java/.../integration/`, named `<Feature>ApiIntegrationTest`. They run the real HTTP stack (real `Server`, Javalin routes, filters, controllers, services, validators) against a mock server. Repositories and the cache are Mockito mocks. No Docker, no database, no Redis.
 
 Mock server factory:
 - One `MockServerFactory` per service in `src/test/java/.../integration/`. It exposes `public static` mock fields, so tests can `verify` against them.
@@ -156,13 +156,13 @@ Mock server factory:
 Test class:
 - `@BeforeAll`: `server = MockServerFactory.createServer(freePort())`, then `server.start()`. Use a free port from `new ServerSocket(0)`. Never hardcode it.
 - `@AfterAll`: `server.stopServer()`.
-- Call the server with `java.net.http.HttpClient`. Do not build Spark requests by hand.
+- Call the server with `java.net.http.HttpClient`. Do not build Javalin requests by hand.
 - Assert the HTTP status, the `success` flag, and the `data` or `errors` fields. Parse the body with Gson `JsonParser`.
 - Cover the CRUD path, cache invalidation (`verify(MockServerFactory.mockRedisCacheRepository).delete(...)`), validation (400), not found (404), `/ping` returning `UP`, and the `Correlation-ID` echo.
 - Create data inside each test with a fresh UUID or a fresh create call. Tests must not depend on order.
 
 Rules:
-- One Spark server per JVM. Keep all integration tests for one service in one class, or stop Spark between classes.
+- One Javalin server per JVM. Keep all integration tests for one service in one class, or stop Javalin between classes.
 - Do not assert on log output here. Log fields are covered by unit tests on the filter and MDC classes.
 - WireMock is only for external HTTP upstreams (Feign clients). It is not used for the service's own routes.
 - Repository tests mock `Jdbi` and `<X>DBInterface` (or the Redis pool). No real Postgres, Redis, or Testcontainers in any test. See `java-service-bootstrap` section 8a.

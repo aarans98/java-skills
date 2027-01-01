@@ -1,6 +1,6 @@
 ---
 name: java-service-components
-description: How to write each component in this Java Spark service - controller, service, enricher pipeline, fetcher, Feign client and factory, Redis repository, validator, Result model, DTO contracts, mapper, interceptor, Kafka publisher, utils. Use when adding or reviewing a component.
+description: How to write each component in this Java Javalin service - controller, service, enricher pipeline, fetcher, Feign client and factory, Redis repository, validator, Result model, DTO contracts, mapper, interceptor, Kafka publisher, utils. Use when adding or reviewing a component.
 ---
 
 # Java Service Components
@@ -101,10 +101,10 @@ Rules:
 ## 3. Controller
 
 Controllers parse input, set MDC context, call one service, and return `Result<T>`.
-Spark calls them through `HttpResponseTransformer` (see section 8).
+`HttpResponseTransformer` wraps them into a Javalin `Handler` (see section 8).
 
 Rules:
-- Method signature: `Result<T> method(spark.Request request)`.
+- Method signature: `Result<T> method(Context ctx)`.
 - Validate the raw body first. Return early on failure.
 - No business logic. No Redis or HTTP calls.
 - Set MDC fields near the top of the method.
@@ -121,8 +121,8 @@ import com.example.service.service.ItemService;
 import com.example.service.utils.JsonUtil;
 import com.example.service.utils.RequestContext;
 import com.example.service.validators.ItemValidator;
+import io.javalin.http.Context;
 import lombok.AllArgsConstructor;
-import spark.Request;
 
 @AllArgsConstructor
 public class ItemController {
@@ -130,9 +130,9 @@ public class ItemController {
     private final ItemService itemService;
     private final ItemValidator itemValidator;
 
-    public Result<ItemResponse> create(Request request) {
+    public Result<ItemResponse> create(Context ctx) {
         ItemMDC.addOperation("create_item");
-        String body = request.body();
+        String body = ctx.body();
 
         ValidationResult validation = itemValidator.validate(body);
         if (!validation.isSuccess()) {
@@ -150,7 +150,7 @@ public class ItemController {
 }
 ```
 
-Route handlers that take a path param: use `request.params(":id")`.
+Route handlers that take a path param: use `ctx.pathParam("id")`.
 
 ---
 
@@ -348,7 +348,7 @@ Field naming: the JSON layer uses `LOWER_CASE_WITH_UNDERSCORES` (see `java-servi
 
 ## 8. Response transformer and mapper
 
-`HttpResponseTransformer` turns a `Result<T>` into a `GenericResponse` and sets the HTTP status.
+`HttpResponseTransformer` turns a `Result<T>` into a `GenericResponse`, sets the HTTP status, and returns a Javalin `Handler`.
 
 ```java
 @RequiredArgsConstructor
@@ -356,22 +356,23 @@ public class HttpResponseTransformer {
 
     private final ProtobufResponseMapper protobufMapper;
 
-    public <T> spark.Route transform(Route<T> route) {
-        return (request, response) -> {
-            Result<T> result = route.handle(request);
+    public <T> Handler transform(Route<T> route) {
+        return ctx -> {
+            Result<T> result = route.handle(ctx);
             Object data = protobufMapper.clean(result.getData());
             if (result.hasErrors()) {
                 boolean serverError = GENERIC_SERVER_ERROR_CODE.equals(result.getErrors().getFirst().code());
-                response.status(serverError ? 500 : 400);
-                return new GenericResponse<>(false, data, result.getErrors());
+                ctx.status(serverError ? 500 : 400)
+                   .json(new GenericResponse<>(false, data, result.getErrors()));
+                return;
             }
-            return new GenericResponse<>(data);
+            ctx.json(new GenericResponse<>(data));
         };
     }
 
     @FunctionalInterface
     public interface Route<T> {
-        Result<T> handle(Request request);
+        Result<T> handle(Context ctx);
     }
 }
 ```
@@ -407,15 +408,14 @@ public class UserIdRequestContextInterceptor {
     private static final String HEADER_ACCOUNT_ID = "account-id";
     private final IdentityClient identityClient;
 
-    public void setUserId(Request request, Response response) {
-        String accountId = request.headers(HEADER_ACCOUNT_ID);
+    public void setUserId(Context ctx) {
+        String accountId = ctx.header(HEADER_ACCOUNT_ID);
         if (StringUtils.isBlank(accountId)) {
-            Spark.halt(HttpStatus.SC_BAD_REQUEST, JsonUtil.serialize(
-                    GenericResponse.withErrors(List.of(new Error("400", "account-id", "FIELD_CANNOT_BE_BLANK")))));
+            throw new ServiceException(List.of(new Error("400", "account-id", "FIELD_CANNOT_BE_BLANK")));
         }
         Result<UserIdentifier> identity = identityClient.getUserId(accountId);
         if (identity.hasErrors()) {
-            Spark.halt(HttpStatus.SC_BAD_REQUEST, JsonUtil.serialize(GenericResponse.withErrors(identity.getErrors())));
+            throw new ServiceException(identity.getErrors());
         }
         RequestContext.setUserId(identity.getData().getUserId());
     }
@@ -423,7 +423,7 @@ public class UserIdRequestContextInterceptor {
 ```
 
 Rules:
-- Halt early with `Spark.halt(...)`. Always send a body in the standard envelope.
+- Throw `ServiceException` to stop the request early. The exception handler converts it to the correct HTTP status with the standard envelope.
 - Set context in `RequestContext`, not in a request attribute, so downstream code reads it the same way.
 
 ---

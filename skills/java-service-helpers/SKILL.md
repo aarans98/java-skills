@@ -1,6 +1,6 @@
 ---
 name: java-service-helpers
-description: Shared building blocks in this Java Spark service - Gson factory and JSON utils, JSON schema validators, utils classes, RequestContext, constants split by purpose, and interim pipeline models. Use when adding a helper, constant, schema, or pipeline model.
+description: Shared building blocks in this Java Javalin service - Gson factory and JSON utils, JSON schema validators, utils classes, RequestContext, constants split by purpose, and interim pipeline models. Use when adding a helper, constant, schema, or pipeline model.
 ---
 
 # Java Service Support

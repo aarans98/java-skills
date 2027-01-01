@@ -1,6 +1,6 @@
 ---
 name: java-service-metrics
-description: Metrics rules for this Java Spark service - StatsD and Prometheus setup, InstrumentationService, HTTP metrics filter, circuit breaker metrics, and AspectJ annotation tracking for external calls. Use when adding or changing metrics.
+description: Metrics rules for this Java Javalin service - StatsD and Prometheus setup, InstrumentationService, HTTP metrics filter, circuit breaker metrics, and AspectJ annotation tracking for external calls. Use when adding or changing metrics.
 ---
 
 # Java Service Metrics

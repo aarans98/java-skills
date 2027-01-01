@@ -1,11 +1,11 @@
 ---
 name: java-service-bootstrap
-description: Scaffold a new Java 21 Spark microservice - folder layout, build.gradle, standard libraries, Main/ServerFactory/Server bootstrap, and env-driven config. Use when creating or standardizing a Java service project.
+description: Scaffold a new Java 21 Javalin microservice - folder layout, build.gradle, standard libraries, Main/ServerFactory/Server bootstrap, and env-driven config. Use when creating or standardizing a Java service project.
 ---
 
 # Java Service Scaffold
 
-Base pattern: Java 21 + Gradle + Lombok + Spark microserver. No Spring. No DI framework.
+Base pattern: Java 21 + Gradle + Lombok + Javalin microserver. No Spring. No DI framework.
 All objects are wired by hand in one composition root (`ServerFactory`).
 
 Use `com.example.service` as the base package in examples. Replace it with the real one.
@@ -29,6 +29,7 @@ Companion skills:
 ├── docs/
 ├── src/
 │   ├── main/
+│   │   ├── java/com/example/db/migration/flyway/  # Flyway runner (separate entry point, not part of server boot)
 │   │   ├── java/com/example/service/
 │   │   │   ├── Main.java            # entry point
 │   │   │   ├── Server.java          # routes, filters, lifecycle
@@ -39,7 +40,6 @@ Companion skills:
 │   │   │   ├── constants/           # AppConstants, ConfigConstants, MetricConstants, ErrorConstants
 │   │   │   ├── contracts/           # API DTOs, error record, event payloads
 │   │   │   ├── controller/          # HTTP route handlers
-│   │   │   ├── db/migration/flyway/ # Flyway runner (separate entry point, not part of server boot)
 │   │   │   ├── enrichers/           # pipeline steps (request / response)
 │   │   │   ├── exception/           # ServiceException
 │   │   │   ├── factory/             # wiring helpers: clients, pools, metrics, json, circuit breaker
@@ -57,7 +57,7 @@ Companion skills:
 │   │   │   │   ├── mapper/          # Jdbi RowMapper per domain model
 │   │   │   │   └── <X>DBInterface.java  # Jdbi SqlObject SQL interfaces (Postgres)
 │   │   │   ├── service/             # business logic
-│   │   │   ├── transformers/        # Spark response transformers
+│   │   │   ├── transformers/        # response mappers and serialization helpers
 │   │   │   ├── utils/               # static helpers (JSON, request context, error builders)
 │   │   │   └── validators/          # JSON schema and field validators
 │   │   └── resources/
@@ -84,7 +84,7 @@ Rules:
 
 | Concern | Library | Notes |
 |---|---|---|
-| Web server | `org.zoomba-lang:spark-core` 3.x | Static `spark.Spark.*` routing API |
+| Web server | `io.javalin:javalin` 6.x | Instance-based `Javalin.create(...).start(port)` routing API; bundles Jetty |
 | JSON | `com.google.code.gson:gson` | One shared `Gson` in `factory/GsonFactory` |
 | JSON schema | `com.github.everit-org.json-schema` | Request validation |
 | HTTP client | OpenFeign (`feign-core`, `feign-gson`, `feign-httpclient`, `feign-slf4j`) | Declarative interface clients |
@@ -137,7 +137,7 @@ ext {
 }
 
 dependencies {
-    implementation 'org.zoomba-lang:spark-core:3.0.2'
+    implementation 'io.javalin:javalin:6.3.0'
     implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'org.apache.commons:commons-lang3:3.19.0'
     implementation "io.github.openfeign:feign-core:${feignVersion}"
@@ -219,10 +219,13 @@ Rules:
 - Two overloads of `createServer`:
   - `createServer()` reads env and builds real infra (pools, Kafka, Redis).
   - `createServer(...deps)` takes infra as parameters, so tests can inject mocks.
-- Build in layers: config → infra → clients → repositories → services → enrichers → validators → controllers → interceptors → `Server`.
+- Build in layers: config → infra → clients → repositories → services → enrichers → validators → controllers → interceptors → Javalin instance → `Server`.
+- Create the `Javalin` instance in `ServerFactory` and pass it to `Server`. Route registration happens in `Server.start()`.
 
 ```java
 package com.example.service.factory;
+
+import io.javalin.Javalin;
 
 public class ServerFactory {
 
@@ -270,10 +273,13 @@ public class ServerFactory {
         RequestContextInterceptor requestContextInterceptor = new RequestContextInterceptor();
         ErrorHandler errorHandler = new ErrorHandler(httpMetricsService);
 
+        Javalin app = Javalin.create(config -> {
+            config.http.defaultContentType = "application/json;charset=utf-8";
+        });
+
         return new Server(configuration, healthCheckController, itemController,
                 requestContextInterceptor, errorHandler, httpMetricsService,
-                wideEventFilter, new JsonResponseTransformer(),
-                new HttpResponseTransformer(new ProtobufResponseMapper()), List.of());
+                wideEventFilter, app, List.of());
     }
 }
 ```
@@ -284,18 +290,21 @@ Keep `Server` constructor as a record with all runtime deps. Avoid a hidden glob
 
 ## 6. Server class
 
-`Server` is a `record` that holds every route handler and filter. `start()` owns the route table.
+`Server` is a `record` that holds every route handler, filter, and the `Javalin` instance. `start()` owns the route table and calls `app.start(port)`.
 
 Startup order inside `start()`:
-1. Read port from config.
-2. Set default response transformer.
-3. Register `before` filters (wide event, context, content type).
-4. Register routes (health, metrics, business routes).
-5. Register `after` / `afterAfter` filters and exception handlers.
-6. `awaitInitialization()`, then mark healthy.
+1. Register `before` filters (wide event, context).
+2. Register routes (health, metrics, business routes).
+3. Register `after` filters and exception handlers.
+4. `app.start(port)`, then mark healthy.
+
+Javalin's `after` always runs — including after exception handlers — so it covers both response cleanup and the wide event emit.
 
 ```java
 package com.example.service;
+
+import io.javalin.Javalin;
+import static io.javalin.apibuilder.ApiBuilder.*;
 
 public record Server(AppConfig configuration,
                      HealthCheckController healthCheckController,
@@ -304,34 +313,29 @@ public record Server(AppConfig configuration,
                      ErrorHandler errorHandler,
                      HttpMetricsService httpMetricsService,
                      WideEventFilter wideEventFilter,
-                     JsonResponseTransformer jsonResponseTransformer,
-                     HttpResponseTransformer httpResponseTransformer,
+                     Javalin app,
                      List<ExecutorService> managedExecutorServices) {
 
-    private static final String CONTENT_TYPE = "application/json;charset=utf-8";
-
     public void start() {
-        port(configuration.getInt("APP_PORT", 4000));
-        defaultResponseTransformer(jsonResponseTransformer);
+        app.before(wideEventFilter::before);
+        app.before(requestContextInterceptor::intercept);
 
-        before(wideEventFilter::before);
-        before(requestContextInterceptor::intercept);
-        before("/*", (request, response) -> response.type(CONTENT_TYPE));
+        app.get("/ping", httpMetricsService.trace(healthCheckController));
 
-        get("/ping", httpMetricsService.trace(healthCheckController), jsonResponseTransformer);
-
-        path("/v1/items", () -> {
-            post("", httpMetricsService.trace(httpResponseTransformer.transform(itemController::create)));
-            get("/:id", httpMetricsService.trace(httpResponseTransformer.transform(itemController::get)));
+        app.routes(() -> {
+            path("/v1/items", () -> {
+                post(httpMetricsService.trace(itemController::create));
+                get("/{id}", httpMetricsService.trace(itemController::get));
+            });
         });
 
-        after("/*", httpMetricsService::onResponse);
-        exception(ServiceException.class, errorHandler::handleServiceException);
-        exception(Exception.class, errorHandler::handleGenericException);
-        afterAfter(wideEventFilter::after);
-        afterAfter((request, response) -> RequestContext.clear());
+        app.after(httpMetricsService::onResponse);
+        app.exception(ServiceException.class, errorHandler::handleServiceException);
+        app.exception(Exception.class, errorHandler::handleGenericException);
+        app.after(wideEventFilter::after);
+        app.after(ctx -> RequestContext.clear());
 
-        awaitInitialization();
+        app.start(configuration.getInt("APP_PORT", 4000));
         healthCheckController.beginServing();
     }
 
@@ -343,7 +347,7 @@ public record Server(AppConfig configuration,
             Thread.currentThread().interrupt();
         } finally {
             shutdownExecutorServices();
-            stop();
+            app.stop();
         }
     }
 
@@ -370,7 +374,7 @@ Standard endpoints every service exposes:
 | `GET /ping` | Health. 200 while serving, 503 during shutdown. |
 | `GET /actuator/prometheus` | Prometheus scrape. Set `Cache-Control: no-store`. |
 
-Shutdown sequence: stop health → wait grace period → drain executors → stop Spark.
+Shutdown sequence: stop health → wait grace period → drain executors → stop Javalin.
 
 ---
 
@@ -383,9 +387,9 @@ Rules:
 - `before` registers first, so every later log line has the fields.
 - Skip `GET /ping` and `HEAD`. Mark the request as attached only when not skipped, so `after` does nothing for skipped requests.
 - Correlation ID: `Correlation-ID` header, then `debug-id`, then a random UUID. Echo it in the `Correlation-ID` response header.
-- Emit in `afterAfter`. It runs after exception handlers, so `response.status()` is final.
+- Emit in `after`. Javalin's `after` runs after exception handlers, so `ctx.status()` is final.
 - Level: `ERROR` for status `>= 500`, `INFO` otherwise. Fields: `correlation_id`, `http_method`, `http_path`, `http_status`, `duration_ms`, `user_agent` (when present).
-- `MDC.clear()` in `finally`. Spark reuses worker threads, so a leaked key lands on the next request.
+- `MDC.clear()` in `finally`. Javalin reuses worker threads, so a leaked key lands on the next request.
 - Never log request or response bodies by default. Bodies carry PII and secrets. Add a flag only with a clear need.
 - No `Result`, no throwing. The filter observes, it does not decide the response.
 - Error detail: the status code drives the level. Handlers write error fields to `ErrorMDC` before returning (`java-service-errors-and-logging` section 1). The filter's `after` picks them up on the same thread.
@@ -393,11 +397,10 @@ Rules:
 ```java
 package com.example.service.interceptors;
 
+import io.javalin.http.Context;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.MDC;
-import spark.Request;
-import spark.Response;
 
 import java.util.UUID;
 
@@ -421,31 +424,31 @@ public class WideEventFilter {
     private static final String MDC_DURATION_MS = "duration_ms";
     private static final String MDC_USER_AGENT = "user_agent";
 
-    public void before(Request request, Response response) {
-        if (HEALTH_PATH.equals(request.pathInfo()) || HTTP_HEAD.equals(request.requestMethod())) {
+    public void before(Context ctx) {
+        if (HEALTH_PATH.equals(ctx.path()) || HTTP_HEAD.equals(ctx.method().name())) {
             return;
         }
 
-        request.attribute(ATTACHED_ATTRIBUTE, true);
-        request.attribute(START_TIME_ATTRIBUTE, System.currentTimeMillis());
+        ctx.attribute(ATTACHED_ATTRIBUTE, true);
+        ctx.attribute(START_TIME_ATTRIBUTE, System.currentTimeMillis());
 
-        String correlationId = resolveCorrelationId(request);
-        response.header(HEADER_CORRELATION_ID, correlationId);
+        String correlationId = resolveCorrelationId(ctx);
+        ctx.header(HEADER_CORRELATION_ID, correlationId);
 
         MDC.put(MDC_CORRELATION_ID, correlationId);
-        MDC.put(MDC_HTTP_METHOD, request.requestMethod());
-        MDC.put(MDC_HTTP_PATH, request.pathInfo());
-        putIfPresent(MDC_USER_AGENT, request.headers(HEADER_USER_AGENT));
+        MDC.put(MDC_HTTP_METHOD, ctx.method().name());
+        MDC.put(MDC_HTTP_PATH, ctx.path());
+        putIfPresent(MDC_USER_AGENT, ctx.header(HEADER_USER_AGENT));
     }
 
-    public void after(Request request, Response response) {
-        if (!Boolean.TRUE.equals(request.attribute(ATTACHED_ATTRIBUTE))) {
+    public void after(Context ctx) {
+        if (!Boolean.TRUE.equals(ctx.attribute(ATTACHED_ATTRIBUTE))) {
             return;
         }
 
         try {
-            int status = response.status();
-            Long startTime = request.attribute(START_TIME_ATTRIBUTE);
+            int status = ctx.status().getCode();
+            Long startTime = ctx.attribute(START_TIME_ATTRIBUTE);
             MDC.put(MDC_HTTP_STATUS, String.valueOf(status));
             MDC.put(MDC_DURATION_MS, String.valueOf(System.currentTimeMillis() - startTime));
 
@@ -459,10 +462,10 @@ public class WideEventFilter {
         }
     }
 
-    private String resolveCorrelationId(Request request) {
+    private String resolveCorrelationId(Context ctx) {
         String correlationId = StringUtils.firstNonBlank(
-                request.headers(HEADER_CORRELATION_ID),
-                request.headers(HEADER_DEBUG_ID));
+                ctx.header(HEADER_CORRELATION_ID),
+                ctx.header(HEADER_DEBUG_ID));
         return correlationId != null ? correlationId : UUID.randomUUID().toString();
     }
 
@@ -474,10 +477,10 @@ public class WideEventFilter {
 }
 ```
 
-Wiring: `ServerFactory` builds `new WideEventFilter()` and passes it into `Server`. `Server.start()` registers `before(wideEventFilter::before)` first and `afterAfter(wideEventFilter::after)` after the exception handlers.
+Wiring: `ServerFactory` builds `new WideEventFilter()` and passes it into `Server`. `Server.start()` registers `app.before(wideEventFilter::before)` first and `app.after(wideEventFilter::after)` after the exception handlers.
 
 Tests (`src/test/java/.../interceptors/WideEventFilterTest.java`):
-- Mock Spark `Request` and `Response`. Use `@MockitoSettings(strictness = Strictness.LENIENT)`. `before` and `after` both call `request.attribute(...)`, and strict stubbing trips on the mismatched overloads.
+- Mock `io.javalin.http.Context` with Mockito. Use `@MockitoSettings(strictness = Strictness.LENIENT)`. `before` and `after` both call `ctx.attribute(...)`, and the getter/setter overloads trip strict stubbing.
 - Capture output with a logback `ListAppender` attached to `(ch.qos.logback.classic.Logger) LoggerFactory.getLogger(WideEventFilter.class)`. Assert level, message, and MDC map.
 - Cover: `/ping` skip, `HEAD` skip, header correlation ID, `debug-id` fallback, UUID fallback, `user_agent` absent, INFO on 2xx, ERROR on 5xx, no-op when not attached, MDC cleared after `after`.
 
@@ -555,14 +558,14 @@ Any service that owns a Postgres schema runs Flyway. Migrations run as a separat
 
 Rules:
 - SQL files live in `src/main/resources/db/migration/`, named `V<version>__<description>.sql` (Flyway default location).
-- Runner lives in `db/migration/flyway/Migration.java`. It has only `main()`. It does not touch `Server`.
+- Runner lives in `src/main/java/com/example/db/migration/flyway/Migration.java`, a sibling of `service/`, never under it. It has only `main()`. It does not touch `Server`.
 - DB keys come from `AppConfig` and go in `ConfigConstants`: `DB_HOST`, `DB_PORT` (default `5432`), `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `FLYWAY_MIGRATE_TARGET` (optional).
 - `DB_USERNAME` and `DB_PASSWORD` are secrets. Load from env or secret manager. Never hardcode.
 - Never edit an applied migration. Add a new `V<version>` file.
 - `baselineOnMigrate(true)` lets Flyway adopt an existing schema without failing.
 
 ```java
-package com.example.service.db.migration.flyway;
+package com.example.db.migration.flyway;
 
 import com.example.service.AppConfig;
 import com.example.service.constants.ConfigConstants;
@@ -614,7 +617,7 @@ public static final String DB_PASSWORD = "DB_PASSWORD";
 public static final String FLYWAY_MIGRATE_TARGET = "FLYWAY_MIGRATE_TARGET";
 ```
 
-Run locally: `./gradlew installDist`, then `java -cp "build/install/<app>/lib/*" com.example.service.db.migration.flyway.Migration`. The `lib/*` classpath brings in Flyway and the Postgres driver. Containers use the same command (section 8b).
+Run locally: `./gradlew installDist`, then `java -cp "build/install/<app>/lib/*" com.example.db.migration.flyway.Migration`. The `lib/*` classpath brings in Flyway and the Postgres driver. Containers use the same command (section 8b).
 
 ---
 
@@ -656,7 +659,7 @@ public final class DBFactory {
 
 - `jdbcUrl` is shared by the pool and by `Migration`, so both point at the same database.
 - `createDataSource` builds one `HikariDataSource`. `ServerFactory.createServer()` creates it and passes it to the `createServer(config, ..., dataSource)` overload.
-- `Server` holds the `HikariDataSource` and calls `dataSource.close()` in `stopServer()`, after `stop()`.
+- `Server` holds the `HikariDataSource` and calls `dataSource.close()` in `stopServer()`, after `app.stop()`.
 - Do not add a SQL logger flag by default. If SQL logging is needed for debugging, add it behind a `LOG_SQL` flag, default `false`, and never enable it in prod.
 
 ### SQL interface (`<X>DBInterface`)
@@ -853,7 +856,7 @@ services:
   migrate:
     build: .
     image: <app>:local
-    command: ["java", "-cp", "lib/*", "com.example.service.db.migration.flyway.Migration"]
+    command: ["java", "-cp", "lib/*", "com.example.db.migration.flyway.Migration"]
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -979,7 +982,7 @@ General rules:
 3. Add `ConfigConstants`, `AppConstants`, `MetricConstants`, `ErrorConstants`.
 4. Write `Main`, `ServerFactory` (two overloads), `Server` record.
 5. Add `HealthCheckController` and `/ping`. Confirm the app starts and returns 200.
-5a. If the service uses Postgres: add `db/migration/flyway/Migration` and the first `V1__init.sql` (section 8), then `DBFactory` and the first `<X>DBInterface` + `<X>Repository` (section 8a).
+5a. If the service uses Postgres: add `db/migration/flyway/Migration` under `com.example.db` (not `com.example.service`) and the first `V1__init.sql` (section 8), then `DBFactory` and the first `<X>DBInterface` + `<X>Repository` (section 8a).
 6. Add first domain: contract DTO → validator → service → controller → route.
 7. Add `logback.xml` (JSON encoder, section 6a for `WideEventFilter` and the per-request line).
 8. Add `ServiceException`, `ErrorHandler`, and exception mapping.

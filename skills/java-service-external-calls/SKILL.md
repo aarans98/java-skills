@@ -1,6 +1,6 @@
 ---
 name: java-service-external-calls
-description: How to build outbound adapters in this Java Spark service - Feign client with metrics, client wrapper that maps errors to Result, Redis repository, Kafka producer and async publishing. Use when adding or reviewing an external HTTP call, cache store, or event publisher.
+description: How to build outbound adapters in this Java Javalin service - Feign client with metrics, client wrapper that maps errors to Result, Redis repository, Kafka producer and async publishing. Use when adding or reviewing an external HTTP call, cache store, or event publisher.
 ---
 
 # Java Service Integrations
