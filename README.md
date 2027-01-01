@@ -1,6 +1,6 @@
 # java-skills
 
-Claude Code skills for building Java 21 Spark microservices (Gradle, Lombok, manual wiring, no Spring).
+Claude Code skills for building Java 21 Javalin microservices (Gradle, Lombok, manual wiring, no Spring).
 
 ## Skills
 
