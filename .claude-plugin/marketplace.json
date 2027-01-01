@@ -1,48 +1,23 @@
 {
-  "type": "marketplace",
   "name": "java-skills",
-  "description": "Claude Code skills for building Java 21 Javalin microservices (Gradle, Lombok, manual wiring, no Spring)",
-  "version": "1.0.0",
-  "skills": [
+  "owner": { "name": "aarans98" },
+  "plugins": [
     {
-      "name": "java-service-bootstrap",
-      "description": "Scaffold a new Java 21 Javalin microservice - folder layout, build.gradle, standard libraries, Main/ServerFactory/Server bootstrap, and env-driven config.",
-      "path": "skills/java-service-bootstrap"
-    },
-    {
-      "name": "java-service-components",
-      "description": "How to write each component in this Javalin service - controller, service, enricher pipeline, fetcher, validator, Result model, DTO contracts, mapper, interceptor.",
-      "path": "skills/java-service-components"
-    },
-    {
-      "name": "java-service-external-calls",
-      "description": "How to build outbound adapters - Feign clients with circuit breakers, Redis repository, Kafka publisher.",
-      "path": "skills/java-service-external-calls"
-    },
-    {
-      "name": "java-service-helpers",
-      "description": "Shared building blocks - Gson factory, JSON utils, JSON schema validators, RequestContext, constants, interim pipeline models.",
-      "path": "skills/java-service-helpers"
-    },
-    {
-      "name": "java-service-errors-and-logging",
-      "description": "Cross-cutting rules - exception and error handling, Logback JSON logging with MDC, wide event request logs, async MDC propagation.",
-      "path": "skills/java-service-errors-and-logging"
-    },
-    {
-      "name": "java-service-metrics",
-      "description": "Metrics rules - StatsD and Prometheus setup, InstrumentationService, HTTP metrics filter, circuit breaker metrics, AspectJ annotation tracking.",
-      "path": "skills/java-service-metrics"
-    },
-    {
-      "name": "java-service-tests",
-      "description": "Test rules - JUnit 5, Mockito, WireMock, mock-server integration tests, layout, naming, and coverage gate.",
-      "path": "skills/java-service-tests"
-    },
-    {
-      "name": "java-service-rule-engine",
-      "description": "How to implement a rule engine - Rule interface, WorkFlow enum, rule classes, RuleWorkFlowProvider factory, RuleExecutor, and wiring.",
-      "path": "skills/java-service-rule-engine"
+      "name": "java-skills",
+      "description": "Skills for building Java 21 Javalin microservices",
+      "version": "1.0.0",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/java-service-bootstrap",
+        "./skills/java-service-components",
+        "./skills/java-service-external-calls",
+        "./skills/java-service-helpers",
+        "./skills/java-service-errors-and-logging",
+        "./skills/java-service-metrics",
+        "./skills/java-service-tests",
+        "./skills/java-service-rule-engine"
+      ]
     }
   ]
 }
