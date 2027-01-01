@@ -1,8 +1,9 @@
 {
+  "type": "marketplace",
   "name": "java-skills",
   "description": "Claude Code skills for building Java 21 Javalin microservices (Gradle, Lombok, manual wiring, no Spring)",
   "version": "1.0.0",
-  "plugins": [
+  "skills": [
     {
       "name": "java-service-bootstrap",
       "description": "Scaffold a new Java 21 Javalin microservice - folder layout, build.gradle, standard libraries, Main/ServerFactory/Server bootstrap, and env-driven config.",
